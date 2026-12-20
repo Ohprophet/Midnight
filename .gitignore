@@ -1,0 +1,4 @@
+# build output: publish Midnight.exe as a GitHub Release instead
+*.exe
+*.pdb
+
