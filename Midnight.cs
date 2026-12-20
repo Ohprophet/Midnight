@@ -456,12 +456,29 @@ static class Installer
     public static string ModsOverride; // self-test only
     public static string ModsDir { get { return ModsOverride ?? Path.Combine(App.Root, "Mods"); } }
 
+    // Mods can only be assets in Roblox's content folders: never programs, DLLs or scripts,
+    // so a mod pack from a stranger can't slip code into Roblox.
+    static readonly string[] ModRoots = { @"content\", @"PlatformContent\", @"ExtraContent\" };
+    static readonly HashSet<string> ModTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        ".ogg", ".mp3", ".wav", ".flac",                                  // sounds
+        ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".dds", ".ktx", ".ktx2", // images
+        ".ttf", ".otf", ".json",                                          // fonts + font family lists
+        ".rbxm", ".rbxmx", ".mesh", ".obj", ".fbx" };                     // models
+
+    public static bool ModAllowed(string relative)
+    {
+        relative = relative.Replace('/', '\\');
+        if (relative.Contains("..") || Path.IsPathRooted(relative) || relative.Contains(":")) return false;
+        return ModRoots.Any(r => relative.StartsWith(r, StringComparison.OrdinalIgnoreCase)) && ModTypes.Contains(Path.GetExtension(relative));
+    }
+
     public static void ApplyMods(string dir)
     {
         string root = Path.GetFullPath(dir).TrimEnd('\\') + "\\", mods = Path.GetFullPath(ModsDir).TrimEnd('\\') + "\\";
         if (Directory.Exists(mods))
             foreach (var f in Directory.GetFiles(mods, "*", SearchOption.AllDirectories))
             {
+                if (!ModAllowed(f.Substring(mods.Length))) continue;
                 var target = Path.GetFullPath(Path.Combine(root, f.Substring(mods.Length)));
                 if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase) || target.EndsWith(OrigSuffix, StringComparison.OrdinalIgnoreCase)) continue;
                 if (File.Exists(target) && !File.Exists(target + OrigSuffix)) File.Copy(target, target + OrigSuffix);
@@ -471,7 +488,8 @@ static class Installer
         foreach (var orig in Directory.GetFiles(root, "*" + OrigSuffix, SearchOption.AllDirectories)) // mod removed: put Roblox's file back
         {
             var target = orig.Substring(0, orig.Length - OrigSuffix.Length);
-            if (File.Exists(Path.Combine(mods, target.Substring(root.Length)))) continue;
+            string rel = target.Substring(root.Length);
+            if (ModAllowed(rel) && File.Exists(Path.Combine(mods, rel))) continue; // still an allowed mod: keep it
             File.Copy(orig, target, true);
             File.Delete(orig);
         }
@@ -2632,6 +2650,22 @@ static class App
             Installer.ApplyMods(mroot);
             check(File.ReadAllText(Path.Combine(mroot, @"content\sounds\ouch.ogg")) == "original" && !File.Exists(Path.Combine(mroot, @"content\sounds\ouch.ogg" + Installer.OrigSuffix)), "mod removed, original back");
         }
+        // blocked: programs, DLLs, scripts, anything outside the content folders
+        Directory.CreateDirectory(Path.Combine(mroot, "x"));
+        File.WriteAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe"), "real");
+        File.WriteAllText(Path.Combine(Installer.ModsDir, "RobloxPlayerBeta.exe"), "evil");
+        Directory.CreateDirectory(Path.Combine(Installer.ModsDir, @"content\scripts"));
+        File.WriteAllText(Path.Combine(Installer.ModsDir, @"content\scripts\x.lua"), "evil");
+        File.WriteAllText(Path.Combine(Installer.ModsDir, @"content\sounds\x.dll"), "evil");
+        Installer.ApplyMods(mroot);
+        check(File.ReadAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe")) == "real" && !File.Exists(Path.Combine(mroot, @"content\scripts\x.lua")) && !File.Exists(Path.Combine(mroot, @"content\sounds\x.dll")), "unsafe mods blocked");
+        check(Installer.ModAllowed(@"content\sounds\ouch.ogg") && Installer.ModAllowed("PlatformContent/pc/textures/a.png") && !Installer.ModAllowed(@"content\..\RobloxPlayerBeta.exe") && !Installer.ModAllowed(@"ExtraContent\LuaPackages\a.lua") && !Installer.ModAllowed("a.png"), "mod rules");
+        // a blocked file that was applied by an older version gets Roblox's original back
+        File.WriteAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe" + Installer.OrigSuffix), "real");
+        File.WriteAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe"), "evil");
+        Installer.ApplyMods(mroot);
+        check(File.ReadAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe")) == "real", "old unsafe mod undone");
+
         Directory.Delete(mroot, true);
         Directory.Delete(Installer.ModsOverride, true);
         Installer.ModsOverride = null;

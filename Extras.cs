@@ -1177,18 +1177,19 @@ partial class MainForm
     void BuildMods()
     {
         var p = Page("\uE771", "Mods", "Swap Roblox's sounds, cursors, fonts and textures. Reapplied on every launch, so updates never undo them.");
-        var how = AddCard(p, "How it works", 32, 104, 716, 196);
+        var how = AddCard(p, "How it works", 32, 104, 716, 214);
         Txt(how, "Put files in the Mods folder with the same path they have inside Roblox. For example:\n" +
             "    Mods\\content\\sounds\\ouch.ogg  (death sound)\n" +
             "    Mods\\content\\textures\\Cursors\\KeyboardMouse\\ArrowCursor.png  (cursor)\n" +
+            "Only sounds, images, fonts and models in content folders are used. Programs and scripts are blocked.\n" +
             "Remove a file to get Roblox's original back. Changes apply the next time Roblox launches.", 18, 40, 680, Ui.Small, Ui.Dim);
-        Button(how, "Open Mods folder", true, 18, 140, 170, 36, () => { Directory.CreateDirectory(Installer.ModsDir); Process.Start("explorer.exe", "\"" + Installer.ModsDir + "\""); });
-        Button(how, "Refresh", false, 200, 140, 110, 36, RefreshMods);
+        Button(how, "Open Mods folder", true, 18, 160, 170, 36, () => { Directory.CreateDirectory(Installer.ModsDir); Process.Start("explorer.exe", "\"" + Installer.ModsDir + "\""); });
+        Button(how, "Refresh", false, 200, 160, 110, 36, RefreshMods);
 
-        var list = AddCard(p, "Your mods", 32, 314, 460, 386);
-        modList = Put(list, new TableView { Headers = new[] { "FILE", "SIZE" }, Widths = new[] { 0.8f, 0.2f }, Empty = "No mods yet." }, 18, 44, 424, 324);
+        var list = AddCard(p, "Your mods", 32, 332, 460, 368);
+        modList = Put(list, new TableView { Headers = new[] { "FILE", "SIZE" }, Widths = new[] { 0.8f, 0.2f }, Empty = "No mods yet." }, 18, 44, 424, 306);
 
-        var presets = AddCard(p, "Quick presets", 506, 314, 242, 386);
+        var presets = AddCard(p, "Quick presets", 506, 332, 242, 368);
         modsInfo = Txt(presets, "Uses files from Roblox's own folder.", 18, 40, 206, Ui.Small, Ui.Dim);
         Button(presets, "Death sound: oof", false, 18, 84, 206, 38, () => TogglePreset(@"content\sounds\oof.ogg", @"content\sounds\ouch.ogg"));
         Txt(presets, "Swaps the death sound for the oof.ogg file Roblox ships. Press again to undo.", 18, 130, 206, Ui.Small, Ui.Dim);
@@ -1216,7 +1217,10 @@ partial class MainForm
         var rows = new List<string[]>();
         if (Directory.Exists(Installer.ModsDir))
             foreach (var f in Directory.GetFiles(Installer.ModsDir, "*", SearchOption.AllDirectories))
-                rows.Add(new[] { f.Substring(Installer.ModsDir.Length + 1), Math.Max(1, new FileInfo(f).Length / 1024) + " KB" });
+            {
+                string rel = f.Substring(Installer.ModsDir.Length + 1);
+                rows.Add(new[] { rel, Installer.ModAllowed(rel) ? Math.Max(1, new FileInfo(f).Length / 1024) + " KB" : "blocked" });
+            }
         modList.SetRows(rows);
     }
 

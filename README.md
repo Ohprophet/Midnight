@@ -106,6 +106,7 @@ This saves every page as an image without opening any windows.
 - **No keylogging:** the keyboard and mouse hooks only check the keys you've set, for the hotkeys and key display. Nothing you type is stored.
 - **Login data never leaves your PC:** Midnight reads Roblox's log files to know which game and server you're in. Those logs contain login data, and Midnight never sends or saves any of it.
 - **Downloads:** HTTPS only, including after redirects, and every Roblox file is checked against Roblox's own list before it's used.
+- **Mods are assets only:** sounds, images, fonts and models inside Roblox's content folders. Programs, DLLs and scripts in a mod pack are blocked, so a mod from a stranger can't put code into Roblox.
 - **Website links:** links from websites are checked before they reach Roblox, so a crafted link can't pass extra options to it.
 - **No game memory access:** Midnight doesn't inject into Roblox or read its memory. It only sends normal clicks and reads the screen.
 
