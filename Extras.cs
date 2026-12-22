@@ -1529,7 +1529,7 @@ partial class MainForm
         Txt(how, "1.  In the avatar editor, open Accessories, then Hair.\n" +
             "2.  Press Advanced (below the items), paste into the Hair box and save.\n" +
             "3.  Roblox decides how many it allows. Remove one if it refuses.\n\n" +
-            "Why not equip them for you? That needs your Roblox login cookie, and that cookie is exactly what account thieves steal. Midnight never asks for it.",
+            "Why not equip them for you? That would need your Roblox login, and Midnight never asks for it.",
             18, 42, 680, Ui.Small, Ui.Dim);
     }
 

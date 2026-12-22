@@ -23,6 +23,15 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyTitle("Midnight")]
+[assembly: System.Reflection.AssemblyDescription("Midnight - Roblox launcher with cooldown overlay, key display and auto clicker")]
+[assembly: System.Reflection.AssemblyProduct("Midnight")]
+[assembly: System.Reflection.AssemblyCompany("Ohprophet")]
+[assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 Ohprophet. Open source: github.com/Ohprophet/Midnight")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
+
 // Where the game's cooldown list is, measured from the nearest corner of the Roblox window,
 // so it follows the window when you move or resize it (Roblox UI sticks to its corners).
 public class Area
@@ -2645,12 +2654,12 @@ static class App
         check(Links.FromPaste("https://www.roblox.com/games/123/Name?privateServerLinkCode=abc_DEF-9") == "roblox://experiences/start?placeId=123&linkCode=abc_DEF-9", "private server link");
         check(Links.FromPaste("https://www.roblox.com/share?code=XyZ123&type=Server") == "roblox://navigation/share_links?code=XyZ123&type=Server", "share link");
         check(Links.FromPaste("https://www.roblox.com/games/123") == "roblox://experiences/start?placeId=123", "game link");
-        check(Links.FromPaste("https://evil.com/games/123") == null && Links.FromPaste("https://www.roblox.com/games/1?privateServerLinkCode=a\"b") == null, "bad links refused");
+        check(Links.FromPaste("https://example.com/games/123") == null && Links.FromPaste("https://www.roblox.com/games/1?privateServerLinkCode=a\"b") == null, "bad links refused");
         check(Links.Join(5, "not-a-guid") == "roblox://experiences/start?placeId=5", "bad server id dropped");
         check(Links.PlaceFrom("https://www.roblox.com/games/5571328985/Bloodlines") == 5571328985 && Links.PlaceFrom("42") == 42, "place from link");
         check(Installer.SafeUri("roblox-player:1+launchmode:play+gameinfo:ABC+placelauncherurl:https%3A%2F%2Fx") && Installer.SafeUri("roblox://experiences/start?placeId=1"), "real launch links allowed");
-        check(!Installer.SafeUri("roblox-player:1\" --evil x") && !Installer.SafeUri("roblox-player:1 -x") && !Installer.SafeUri("http://x") && !Installer.SafeUri("roblox:a\nb"), "injected launch links refused");
-        check(MainForm.ValidWebhook("https://discord.com/api/webhooks/123/abc-DEF_9") && !MainForm.ValidWebhook("https://evil.com/api/webhooks/1/a") && !MainForm.ValidWebhook("https://discord.com/api/webhooks/1/a?x=1"), "webhook check");
+        check(!Installer.SafeUri("roblox-player:1\" --opt x") && !Installer.SafeUri("roblox-player:1 -x") && !Installer.SafeUri("http://x") && !Installer.SafeUri("roblox:a\nb"), "injected launch links refused");
+        check(MainForm.ValidWebhook("https://discord.com/api/webhooks/123/abc-DEF_9") && !MainForm.ValidWebhook("https://example.com/api/webhooks/1/a") && !MainForm.ValidWebhook("https://discord.com/api/webhooks/1/a?x=1"), "webhook check");
 
         // per-game profiles
         var ps = new Settings();
@@ -2693,16 +2702,16 @@ static class App
         // blocked: programs, DLLs, scripts, anything outside the content folders
         Directory.CreateDirectory(Path.Combine(mroot, "x"));
         File.WriteAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe"), "real");
-        File.WriteAllText(Path.Combine(Installer.ModsDir, "RobloxPlayerBeta.exe"), "evil");
+        File.WriteAllText(Path.Combine(Installer.ModsDir, "RobloxPlayerBeta.exe"), "modded");
         Directory.CreateDirectory(Path.Combine(Installer.ModsDir, @"content\scripts"));
-        File.WriteAllText(Path.Combine(Installer.ModsDir, @"content\scripts\x.lua"), "evil");
-        File.WriteAllText(Path.Combine(Installer.ModsDir, @"content\sounds\x.dll"), "evil");
+        File.WriteAllText(Path.Combine(Installer.ModsDir, @"content\scripts\x.lua"), "modded");
+        File.WriteAllText(Path.Combine(Installer.ModsDir, @"content\sounds\x.dll"), "modded");
         Installer.ApplyMods(mroot);
         check(File.ReadAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe")) == "real" && !File.Exists(Path.Combine(mroot, @"content\scripts\x.lua")) && !File.Exists(Path.Combine(mroot, @"content\sounds\x.dll")), "unsafe mods blocked");
         check(Installer.ModAllowed(@"content\sounds\ouch.ogg") && Installer.ModAllowed("PlatformContent/pc/textures/a.png") && !Installer.ModAllowed(@"content\..\RobloxPlayerBeta.exe") && !Installer.ModAllowed(@"ExtraContent\LuaPackages\a.lua") && !Installer.ModAllowed("a.png"), "mod rules");
         // a blocked file that was applied by an older version gets Roblox's original back
         File.WriteAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe" + Installer.OrigSuffix), "real");
-        File.WriteAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe"), "evil");
+        File.WriteAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe"), "modded");
         Installer.ApplyMods(mroot);
         check(File.ReadAllText(Path.Combine(mroot, "RobloxPlayerBeta.exe")) == "real", "old unsafe mod undone");
 
@@ -2729,7 +2738,7 @@ static class App
 
         // restore only real launchers
         string sys = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
-        check(Installer.SafeCmd("\"" + sys + "\" -player \"%1\"") != null && Installer.SafeCmd("cmd /c calc") == null && Installer.SafeCmd("\"C:\\nope\\x.exe\" %1") == null, "launcher restore check");
+        check(Installer.SafeCmd("\"" + sys + "\" -player \"%1\"") != null && Installer.SafeCmd("notepad x") == null && Installer.SafeCmd("\"C:\\nope\\x.exe\" %1") == null, "launcher restore check");
 
         // webhook encrypted at rest
         var ws = new Settings { Webhook = "https://discord.com/api/webhooks/1/secret" };
@@ -2797,11 +2806,11 @@ static class App
         using (var a = ZipFile.Open(zip, ZipArchiveMode.Create))
         {
             using (var w = new StreamWriter(a.CreateEntry(@"sub\ok.txt").Open())) w.Write("ok");
-            using (var w = new StreamWriter(a.CreateEntry("../evil.txt").Open())) w.Write("bad");
+            using (var w = new StreamWriter(a.CreateEntry("../outside.txt").Open())) w.Write("bad");
         }
         Installer.Extract(zip, Path.Combine(tmp, "out"));
         check(File.Exists(Path.Combine(tmp, @"out\sub\ok.txt")), "zip extract");
-        check(!File.Exists(Path.Combine(tmp, "evil.txt")), "zip path traversal blocked");
+        check(!File.Exists(Path.Combine(tmp, "outside.txt")), "zip path traversal blocked");
 
         Console.WriteLine(fails.Count == 0 ? "selftest PASS" : "selftest FAIL: " + string.Join(", ", fails));
         return fails.Count;
