@@ -90,7 +90,14 @@ public class Settings
     public string ShotKey = "F8", ClipKey = "F7";
     public bool AlertDrop = true, AutoRejoin = false, DiscordOn = false, DiscordJoin = true;
     public int RejoinDelay = 5;
-    public string Webhook = "", DiscordAppId = "";
+    public string DiscordAppId = "";
+    // The webhook URL lets anyone post to that channel, so it's stored encrypted for this Windows user only.
+    public string WebhookEnc = "";
+    [ScriptIgnore] public string Webhook { get { return Secret.Open(WebhookEnc); } set { WebhookEnc = Secret.Seal(value); } }
+    // Graphics page (FastFlags Roblox allows). -1 / 0 = leave Roblox's default.
+    public bool GfxOn = true, GraySky, NoGrass, LowFrm, NoShadows, NoPostFx;
+    public int Msaa = 0, TextureQuality = -1, RenderMode = 0, Lighting = 0, RenderKPixels = 0;
+    public string HairIds = "";
     public int ThemeBg = Color.FromArgb(13, 13, 17).ToArgb(), ThemeCard = Color.FromArgb(23, 23, 29).ToArgb(), ThemeText = Color.FromArgb(237, 237, 242).ToArgb();
     public int OverlayBg = Color.FromArgb(16, 16, 21).ToArgb(), OverlayText = Color.FromArgb(237, 237, 242).ToArgb(), OverlayAccent = 0; // 0 = same as the menu accent
 
@@ -426,7 +433,10 @@ static class Installer
     public static void ApplyFlags(string dir, Settings s)
     {
         var ser = new JavaScriptSerializer();
-        var flags = ser.Deserialize<Dictionary<string, object>>(string.IsNullOrWhiteSpace(s.FastFlags) ? "{}" : s.FastFlags) ?? new Dictionary<string, object>();
+        var flags = new Dictionary<string, object>();
+        if (s.GfxOn) foreach (var g in GraphicsFlags.Build(s)) flags[g.Key] = g.Value;
+        string error;
+        foreach (var f in ParseFlags(s.FastFlags, out error)) flags[f.Key] = f.Value; // your own flags win
         if (s.FpsCap > 0) flags["DFIntTaskSchedulerTargetFps"] = s.FpsCap;
         string cs = Path.Combine(dir, "ClientSettings");
         Directory.CreateDirectory(cs);
@@ -501,7 +511,7 @@ static class Installer
         using (var k = Registry.CurrentUser.OpenSubKey(@"Software\ROBLOX Corporation\Environments\roblox-studio"))
         {
             var exe = k == null ? null : k.GetValue("clientExe") as string;
-            if (exe != null && File.Exists(exe)) return exe;
+            if (exe != null && File.Exists(exe) && Path.GetFileName(exe).Equals("RobloxStudioBeta.exe", StringComparison.OrdinalIgnoreCase)) return exe;
         }
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roblox", "Versions");
         if (!Directory.Exists(root)) return null;
@@ -606,6 +616,23 @@ static class Installer
         }
     }
 
+    // Custom FastFlags: only plain names with plain values (text, number, true/false), nothing nested.
+    public static Dictionary<string, object> ParseFlags(string json, out string error)
+    {
+        error = null;
+        var good = new Dictionary<string, object>();
+        Dictionary<string, object> raw;
+        try { raw = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(string.IsNullOrWhiteSpace(json) ? "{}" : json) ?? new Dictionary<string, object>(); }
+        catch { error = "That isn't valid JSON, e.g. {\"FFlagName\": \"True\"}"; return good; }
+        foreach (var f in raw)
+        {
+            bool scalar = f.Value is string || f.Value is bool || f.Value is int || f.Value is long || f.Value is decimal || f.Value is double;
+            if (!Regex.IsMatch(f.Key, "^[A-Za-z][A-Za-z0-9_]{0,127}$") || !scalar || (f.Value is string && ((string)f.Value).Length > 512)) { error = "Skipped \"" + (f.Key.Length > 40 ? f.Key.Substring(0, 40) : f.Key) + "\": flags need a plain name and a plain value."; continue; }
+            good[f.Key] = f.Value;
+        }
+        return good;
+    }
+
     public static bool IsDefault() { return GetCmd("roblox-player") == Cmd; }
 
     // If the website opens an older copy (TreyStrap, or Midnight.exe somewhere it no longer is), point it here.
@@ -635,8 +662,16 @@ static class Installer
 
     public static void Restore(Settings s)
     {
-        SetCmd("roblox", s.PrevRoblox);
-        SetCmd("roblox-player", s.PrevRobloxPlayer);
+        SetCmd("roblox", SafeCmd(s.PrevRoblox));
+        SetCmd("roblox-player", SafeCmd(s.PrevRobloxPlayer));
+    }
+
+    // settings.json is just a file: only put back a launcher command that is "a real .exe" plus its arguments.
+    public static string SafeCmd(string cmd)
+    {
+        if (cmd == null) return null;
+        var m = Regex.Match(cmd, "^\"([^\"]+\\.exe)\"( [^\\r\\n]*)?$", RegexOptions.IgnoreCase);
+        return m.Success && File.Exists(m.Groups[1].Value) ? cmd : null;
     }
 }
 
@@ -656,6 +691,7 @@ static class Native
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
     [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("kernel32.dll")] public static extern bool SetDefaultDllDirectories(int flags);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
@@ -1485,10 +1521,12 @@ partial class MainForm : Form
         BuildWindows();
         NavHeader("ROBLOX");
         BuildServers();
+        BuildGraphics();
+        BuildAvatar();
         BuildStats();
         BuildMods();
         BuildLauncher();
-        sideStatus = Txt(sidebar, "", 24, 684, 186, Ui.Small, Ui.Dim);
+        sideStatus = Txt(sidebar, "", 24, navY + 10, 186, Ui.Small, Ui.Dim);
         sideStatus.Height = 64;
         ShowPage(0);
 
@@ -1682,17 +1720,17 @@ partial class MainForm : Form
         Txt(page, sub, 33, 64, 720, Ui.Body, Ui.Dim);
         int index = pages.Count;
         pages.Add(page);
-        var item = Put(sidebar, new NavItem(glyph, title), 12, navY, 196, 35);
+        var item = Put(sidebar, new NavItem(glyph, title), 12, navY, 196, 31);
         item.Click += delegate { ShowPage(index); };
         nav.Add(item);
-        navY += 38;
+        navY += 33;
         return page;
     }
 
     void NavHeader(string text)
     {
-        Txt(sidebar, text, 26, navY + 8, 180, Ui.Caps, Ui.Faint);
-        navY += 30;
+        Txt(sidebar, text, 26, navY + 6, 180, Ui.Caps, Ui.Faint);
+        navY += 26;
     }
 
     public int PageCount { get { return pages.Count; } }
@@ -1973,8 +2011,9 @@ partial class MainForm : Form
         {
             int cap;
             if (!int.TryParse(fps.Box.Text.Trim(), out cap) || cap < 0 || cap > 1000) { saved.ForeColor = Color.IndianRed; saved.Text = "FPS cap must be a number from 0 to 1000."; return; }
-            try { new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(string.IsNullOrWhiteSpace(json.Box.Text) ? "{}" : json.Box.Text); }
-            catch { saved.ForeColor = Color.IndianRed; saved.Text = "That isn't valid JSON, e.g. {\"FFlagName\": true}"; return; }
+            string bad;
+            Installer.ParseFlags(json.Box.Text, out bad);
+            if (bad != null) { saved.ForeColor = Color.IndianRed; saved.Text = bad; return; }
             S.FastFlags = json.Box.Text;
             S.FpsCap = cap;
             S.Save();
@@ -2480,6 +2519,7 @@ static class App
 
     static int Main(string[] args)
     {
+        try { Native.SetDefaultDllDirectories(0x800); } catch { } // load Windows DLLs from System32 only, never from the download folder
         Native.SetProcessDPIAware(); // so screen coordinates match what OCR captures
         ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
         ServicePointManager.DefaultConnectionLimit = 16; // .NET allows only 2 per host by default, which would serialize the parallel download
@@ -2669,6 +2709,37 @@ static class App
         Directory.Delete(mroot, true);
         Directory.Delete(Installer.ModsOverride, true);
         Installer.ModsOverride = null;
+
+        // System32-only DLL loading must not break the voice or the screen reader
+        try { using (var v = new SpeechSynthesizer()) check(v.GetInstalledVoices().Count > 0, "voice engine loads"); } catch (Exception e) { check(false, "voice engine: " + e.Message); }
+        try { using (var bmp = new Bitmap(200, 60)) { using (var g = Graphics.FromImage(bmp)) { g.Clear(Color.White); g.DrawString("Dash 5", new Font("Segoe UI", 20), Brushes.Black, 4, 8); } check(ScreenText.Read(bmp).Any(l => l.Contains("Dash")), "screen reader works"); } }
+        catch (Exception e) { check(false, "screen reader: " + e.Message); }
+
+        // graphics flags
+        var gfx = new Settings { Msaa = 3, TextureQuality = 0, RenderMode = 3, Lighting = 1, RenderKPixels = 10, GraySky = true, NoGrass = true };
+        var gf = GraphicsFlags.Build(gfx);
+        check(gf["FIntDebugForceMSAASamples"] == "4" && gf["DFIntTextureQualityOverride"] == "0" && gf["FFlagDebugGraphicsPreferVulkan"] == "True"
+            && gf["DFFlagDebugRenderForceTechnologyVoxel"] == "True" && gf["DFIntDebugDynamicRenderKiloPixels"] == "10" && gf["FFlagDebugSkyGray"] == "True" && gf["FIntFRMMaxGrassDistance"] == "0", "graphics flags");
+        check(GraphicsFlags.Build(new Settings()).Count == 0 && GraphicsFlags.Build(new Settings { Msaa = 99, Lighting = -5 }).Count == 0, "graphics defaults + bad values");
+        string ferr;
+        var pf = Installer.ParseFlags("{\"FFlagGood\":\"True\",\"DFIntNum\":5,\"Bad Name\":1,\"FFlagNested\":{\"a\":1}}", out ferr);
+        check(pf.Count == 2 && pf.ContainsKey("FFlagGood") && ferr != null, "custom flags: plain only");
+        Installer.ParseFlags("{not json", out ferr);
+        check(ferr != null, "custom flags: bad JSON");
+
+        // restore only real launchers
+        string sys = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
+        check(Installer.SafeCmd("\"" + sys + "\" -player \"%1\"") != null && Installer.SafeCmd("cmd /c calc") == null && Installer.SafeCmd("\"C:\\nope\\x.exe\" %1") == null, "launcher restore check");
+
+        // webhook encrypted at rest
+        var ws = new Settings { Webhook = "https://discord.com/api/webhooks/1/secret" };
+        string wjson = new JavaScriptSerializer().Serialize(ws);
+        check(ws.Webhook == "https://discord.com/api/webhooks/1/secret" && !wjson.Contains("secret") && wjson.Contains("WebhookEnc"), "webhook encrypted");
+        check(new JavaScriptSerializer().Deserialize<Settings>(wjson).Webhook == "https://discord.com/api/webhooks/1/secret", "webhook round trip");
+
+        // hair links
+        var hairs = MainForm.HairIdsFrom("https://www.roblox.com/catalog/62724852/Chestnut-Bun\n12345678\nhttps://www.roblox.com/catalog/62724852/again, 99999999 junk");
+        check(hairs.Count == 3 && hairs[0] == 62724852 && hairs[1] == 12345678 && hairs[2] == 99999999, "hair links");
 
         check(KeyArt.Tokens("M1 M2, W  Space").Count == 4, "key list parse");
         check(Cooldowns.Similar("Water Dragon", "Water Dragcn") && !Cooldowns.Similar("Water Dragon", "Water Wave"), "fuzzy names");

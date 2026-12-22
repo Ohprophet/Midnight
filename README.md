@@ -48,6 +48,14 @@ Midnight installs and updates Roblox, the way Bloxstrap and Fishstrap do, and ad
 - **Mute background:** only the window you're in plays sound.
 - **Screenshot key (F8)** saves just the Roblox window. **Clip key (F7)** saves the last 30 seconds with Windows' Game Bar.
 
+### Graphics
+- **Picks:** MSAA, texture quality, rendering mode (Direct3D 11/10, Vulkan, OpenGL), lighting technology (Voxel, ShadowMap, Future) and render resolution.
+- **Strip visuals for max FPS:** gray sky, no grass, lowest render quality, no shadows, no post-processing.
+- **Shows what's changed:** current settings and a flag count, with one switch to turn it all off.
+
+### Avatar
+- **Multiple hairs:** paste hair links, and Midnight checks each one really is a hair. It copies the IDs and opens Roblox's avatar editor so you can equip them together. It never needs your Roblox login.
+
 ### More
 - **Per-game profiles:** auto clicker speed and mode, keys and overlay positions switch automatically with the game you're in.
 - **Discord status:** game name, icon, time played, and an optional Join button.
@@ -107,6 +115,11 @@ This saves every page as an image without opening any windows.
 - **Login data never leaves your PC:** Midnight reads Roblox's log files to know which game and server you're in. Those logs contain login data, and Midnight never sends or saves any of it.
 - **Downloads:** HTTPS only, including after redirects, and every Roblox file is checked against Roblox's own list before it's used.
 - **Mods are assets only:** sounds, images, fonts and models inside Roblox's content folders. Programs, DLLs and scripts in a mod pack are blocked, so a mod from a stranger can't put code into Roblox.
+- **No login handling:** Midnight never asks for or stores your Roblox login or cookie, including for the hair helper.
+- **Secrets encrypted:** the Discord webhook is stored encrypted with Windows' own protection, readable only by your Windows account.
+- **Safe FastFlags:** custom flags must be plain names with plain values, and restoring a previous launcher only accepts a real program.
+- **Real Discord only:** Discord status only talks to the actual Discord app. Webhook messages can't ping @everyone.
+- **No DLL planting:** Windows libraries load only from System32, so a fake DLL dropped next to `Midnight.exe` (for example in Downloads) isn't used.
 - **Website links:** links from websites are checked before they reach Roblox, so a crafted link can't pass extra options to it.
 - **No game memory access:** Midnight doesn't inject into Roblox or read its memory. It only sends normal clicks and reads the screen.
 

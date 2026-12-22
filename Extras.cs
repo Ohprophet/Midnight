@@ -13,6 +13,7 @@ using System.Linq;
 using System.Media;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -86,14 +87,21 @@ class RobloxLogs
         return null;
     }
 
+    DateTime nextScan;
+    string[] files = new string[0];
+
     public void Poll()
     {
-        if (!Directory.Exists(Dir)) return;
         var now = DateTime.Now;
+        if (now >= nextScan) // listing the logs folder is the slow part (it keeps hundreds of old logs): every 3 s is plenty
+        {
+            nextScan = now.AddSeconds(3);
+            files = Directory.Exists(Dir) ? Directory.GetFiles(Dir, "*_Player_*_last.log") : new string[0];
+        }
         var fired = new List<KeyValuePair<GameSession, string>>();
         lock (Sync)
         {
-            foreach (var f in Directory.GetFiles(Dir, "*_Player_*_last.log"))
+            foreach (var f in files)
             {
                 if (f.IndexOf("CrashHandler", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                 GameSession s;
@@ -304,7 +312,17 @@ class DiscordRpc
         for (int i = 0; i < 10; i++)
         {
             var p = new NamedPipeClientStream(".", "discord-ipc-" + i, PipeDirection.InOut);
-            try { p.Connect(200); pipe = p; break; } catch { p.Dispose(); }
+            try
+            {
+                p.Connect(200);
+                uint pid;
+                string owner = "";
+                if (Win.GetNamedPipeServerProcessId(p.SafePipeHandle.DangerousGetHandle(), out pid))
+                    try { using (var proc = Process.GetProcessById((int)pid)) owner = proc.ProcessName; } catch { }
+                if (owner.StartsWith("Discord", StringComparison.OrdinalIgnoreCase)) { pipe = p; break; } // not Discord: someone else's pipe, skip it
+                p.Dispose();
+            }
+            catch { p.Dispose(); }
         }
         if (pipe == null) throw new IOException("Discord isn't running");
         Send(0, new Dictionary<string, object> { { "v", 1 }, { "client_id", id } });
@@ -555,9 +573,152 @@ static class Win
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Native.RECT r);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, int flags, UIntPtr extra);
     [DllImport("kernel32.dll")] public static extern bool SetProcessInformation(IntPtr h, int cls, ref Throttle info, int size);
+    [DllImport("kernel32.dll")] public static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
     [StructLayout(LayoutKind.Sequential)] public struct Throttle { public uint Version, ControlMask, StateMask; }
 
     public static string Title(IntPtr h) { var sb = new StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString(); }
+}
+
+
+// ================= small secrets at rest (Windows DPAPI: only this Windows user can read them back) =================
+static class Secret
+{
+    static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Midnight.secret.v1");
+
+    public static string Seal(string plain)
+    {
+        if (string.IsNullOrEmpty(plain)) return "";
+        try { return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), Entropy, DataProtectionScope.CurrentUser)); }
+        catch { return ""; }
+    }
+
+    public static string Open(string sealedText)
+    {
+        if (string.IsNullOrEmpty(sealedText)) return "";
+        try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(sealedText), Entropy, DataProtectionScope.CurrentUser)); }
+        catch { return ""; } // made by another user / PC: unreadable, treated as empty
+    }
+}
+
+// ================= graphics FastFlags (only flags Roblox's allowlist accepts) =================
+static class GraphicsFlags
+{
+    public static readonly string[] Msaa = { "Default", "1x (off)", "2x", "4x", "8x" };
+    public static readonly string[] Texture = { "Default", "Lowest", "Low", "Medium", "High" };
+    public static readonly string[] Render = { "Default", "Direct3D 11", "Direct3D 10", "Vulkan", "OpenGL" };
+    public static readonly string[] Light = { "Default", "Voxel (fastest)", "ShadowMap", "Future (prettiest)" };
+
+    public static Dictionary<string, string> Build(Settings s)
+    {
+        var f = new Dictionary<string, string>();
+        int msaa = Clamp(s.Msaa, Msaa.Length), tex = Clamp(s.TextureQuality + 1, Texture.Length), ren = Clamp(s.RenderMode, Render.Length), light = Clamp(s.Lighting, Light.Length);
+        if (msaa > 0) f["FIntDebugForceMSAASamples"] = new[] { "", "1", "2", "4", "8" }[msaa];
+        if (tex > 0) { f["DFFlagTextureQualityOverrideEnabled"] = "True"; f["DFIntTextureQualityOverride"] = (tex - 1).ToString(); }
+        if (ren == 1) f["FFlagDebugGraphicsPreferD3D11"] = "True";
+        if (ren == 2) f["FFlagDebugGraphicsPreferD3D11FL10"] = "True";
+        if (ren == 3) f["FFlagDebugGraphicsPreferVulkan"] = "True";
+        if (ren == 4) f["FFlagDebugGraphicsPreferOpenGL"] = "True";
+        if (light == 1) f["DFFlagDebugRenderForceTechnologyVoxel"] = "True";
+        if (light == 2) f["FFlagDebugForceFutureIsBrightPhase2"] = "True";
+        if (light == 3) f["FFlagDebugForceFutureIsBrightPhase3"] = "True";
+        if (s.RenderKPixels > 0) f["DFIntDebugDynamicRenderKiloPixels"] = Math.Min(s.RenderKPixels, 100000).ToString();
+        if (s.GraySky) f["FFlagDebugSkyGray"] = "True";
+        if (s.NoGrass) { f["FIntFRMMinGrassDistance"] = "0"; f["FIntFRMMaxGrassDistance"] = "0"; f["FIntRenderGrassDetailStrands"] = "0"; }
+        if (s.LowFrm) f["DFIntDebugFRMQualityLevelOverride"] = "1";
+        if (s.NoShadows) f["FIntRenderShadowIntensity"] = "0";
+        if (s.NoPostFx) f["FFlagDisablePostFx"] = "True";
+        return f;
+    }
+
+    // "Texture quality  High" chips for what's changed from Roblox's defaults.
+    public static List<string[]> Summary(Settings s)
+    {
+        var l = new List<string[]>();
+        int msaa = Clamp(s.Msaa, Msaa.Length), tex = Clamp(s.TextureQuality + 1, Texture.Length), ren = Clamp(s.RenderMode, Render.Length), light = Clamp(s.Lighting, Light.Length);
+        if (msaa > 0) l.Add(new[] { "MSAA", Msaa[msaa] });
+        if (tex > 0) l.Add(new[] { "Texture quality", Texture[tex] });
+        if (ren > 0) l.Add(new[] { "Rendering", Render[ren] });
+        if (light > 0) l.Add(new[] { "Lighting", Light[light] });
+        if (s.RenderKPixels > 0) l.Add(new[] { "Render resolution", s.RenderKPixels + " kpx" });
+        if (s.GraySky) l.Add(new[] { "Gray sky", "On" });
+        if (s.NoGrass) l.Add(new[] { "No grass", "On" });
+        if (s.LowFrm) l.Add(new[] { "Lowest FRM", "On" });
+        if (s.NoShadows) l.Add(new[] { "No shadows", "On" });
+        if (s.NoPostFx) l.Add(new[] { "No post-processing", "On" });
+        return l;
+    }
+
+    static int Clamp(int v, int n) { return v < 0 || v >= n ? 0 : v; }
+}
+
+// Dark menus (tray menu + dropdowns) that follow the theme.
+class DarkMenuColors : ProfessionalColorTable
+{
+    public override Color ToolStripDropDownBackground { get { return Ui.Card; } }
+    public override Color ImageMarginGradientBegin { get { return Ui.Card; } }
+    public override Color ImageMarginGradientMiddle { get { return Ui.Card; } }
+    public override Color ImageMarginGradientEnd { get { return Ui.Card; } }
+    public override Color MenuBorder { get { return Ui.Border; } }
+    public override Color MenuItemBorder { get { return Ui.Mix(Ui.Card, Ui.Accent, 0.5f); } }
+    public override Color MenuItemSelected { get { return Ui.Mix(Ui.Card, Ui.Accent, 0.3f); } }
+    public override Color MenuItemSelectedGradientBegin { get { return MenuItemSelected; } }
+    public override Color MenuItemSelectedGradientEnd { get { return MenuItemSelected; } }
+    public override Color MenuItemPressedGradientBegin { get { return MenuItemSelected; } }
+    public override Color MenuItemPressedGradientEnd { get { return MenuItemSelected; } }
+    public override Color SeparatorDark { get { return Ui.Border; } }
+    public override Color SeparatorLight { get { return Ui.Card; } }
+    public override Color CheckBackground { get { return Ui.Mix(Ui.Card, Ui.Accent, 0.4f); } }
+    public override Color CheckSelectedBackground { get { return Ui.Mix(Ui.Card, Ui.Accent, 0.5f); } }
+    public override Color CheckPressedBackground { get { return CheckSelectedBackground; } }
+}
+
+static class DarkMenu
+{
+    public static readonly ToolStripProfessionalRenderer Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors()) { RoundedEdges = false };
+
+    public static void Style(ToolStrip m)
+    {
+        m.Renderer = Renderer;
+        m.ForeColor = Ui.Text;
+        foreach (ToolStripItem i in m.Items)
+        {
+            i.ForeColor = Ui.Text;
+            var mi = i as ToolStripMenuItem;
+            if (mi != null && mi.HasDropDownItems) Style(mi.DropDown);
+        }
+    }
+}
+
+// A pill that opens a dark menu of choices.
+class Dropdown : Pill
+{
+    readonly string[] options;
+    int index;
+    public event EventHandler Changed;
+    public int Index { get { return index; } }
+
+    public Dropdown(string[] options, int index) : base("", false)
+    {
+        this.options = options;
+        this.index = index < 0 || index >= options.Length ? 0 : index;
+        Text = options[this.index] + "   \u25BE";
+    }
+
+    protected override void OnClick(EventArgs e)
+    {
+        var m = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true, Font = Ui.Body };
+        for (int i = 0; i < options.Length; i++)
+        {
+            int k = i;
+            var it = new ToolStripMenuItem(options[i]) { Checked = i == index, AutoSize = false, Width = Math.Max(Width, 160), Height = 30 };
+            it.Click += delegate { index = k; Text = options[k] + "   \u25BE"; if (Changed != null) Changed(this, EventArgs.Empty); };
+            m.Items.Add(it);
+        }
+        DarkMenu.Style(m);
+        m.Closed += delegate { BeginInvoke((Action)m.Dispose); };
+        m.Show(this, new Point(0, Height + 2));
+        base.OnClick(e);
+    }
 }
 
 // ================= the pages and the glue =================
@@ -567,7 +728,7 @@ partial class MainForm
     Stats stats;
     DiscordRpc discord;
     string discordSent;
-    DateTime nextSecond, nextStatsSave, nextDiscordResend, rejoinAt;
+    DateTime nextSecond, nextStatsSave, nextDiscordResend, rejoinAt, nextLabels;
     GameSession rejoinFor, alertFor;
     volatile int fgPid;
     int lastFgPid;
@@ -627,6 +788,7 @@ partial class MainForm
                 windows.DropDownItems.Add(Win.Title(h), null, delegate { Native.ShowWindow(h, 9); Native.SetForegroundWindow(h); });
             }
             windows.Enabled = tile.Enabled = windows.DropDownItems.Count > 0;
+            DarkMenu.Style(menu);
         };
     }
 
@@ -667,7 +829,7 @@ partial class MainForm
         if (cps > 0) { stats.CpsSum += cps; stats.CpsSamples++; stats.TopCps = Math.Max(stats.TopCps, cps); }
         if (now >= nextStatsSave) { nextStatsSave = now.AddMinutes(1); try { stats.Save(); } catch { } }
 
-        if (S.WindowLabels) LabelWindows(true);
+        if (S.WindowLabels && now >= nextLabels) { nextLabels = now.AddSeconds(3); LabelWindows(true); } // finding window handles isn't free
         if (S.DiscordOn && now >= nextDiscordResend) { nextDiscordResend = now.AddSeconds(60); UpdateDiscord(true); } // also picks Discord up if it starts later
 
         if (Visible)
@@ -750,7 +912,9 @@ partial class MainForm
                 {
                     wc.Headers[HttpRequestHeader.ContentType] = "application/json";
                     wc.Encoding = Encoding.UTF8;
-                    wc.UploadString(url, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "content", text } }));
+                    wc.UploadString(url, new JavaScriptSerializer().Serialize(new Dictionary<string, object> {
+                        { "content", text.Length > 1900 ? text.Substring(0, 1900) : text },
+                        { "allowed_mentions", new Dictionary<string, object> { { "parse", new object[0] } } } })); // a game called "@everyone" can't ping anyone
                 }
             }
             catch { }
@@ -1008,6 +1172,9 @@ partial class MainForm
     {
         while (!stopBackground)
         {
+            bool idle;
+            lock (throttled) idle = !S.LowResource && !S.MuteBackground && throttled.Count == 0 && !muted.Values.Any(m => m);
+            if (idle) { muted.Clear(); Thread.Sleep(1000); continue; } // both features off: don't even list processes
             try
             {
                 var procs = Process.GetProcessesByName("RobloxPlayerBeta");
@@ -1073,7 +1240,7 @@ partial class MainForm
     {
         lock (throttled)
             foreach (var pid in throttled.Keys.ToList())
-                try { using (var p = Process.GetProcessById(pid)) Throttle(p, false); } catch { }
+                try { using (var p = Process.GetProcessById(pid)) if (p.ProcessName == "RobloxPlayerBeta") Throttle(p, false); } catch { }
         try
         {
             var all = new Dictionary<int, bool>();
@@ -1157,11 +1324,12 @@ partial class MainForm
         Dictionary<string, object> activity = null;
         if (s != null && s.Joined)
         {
+            int windows = RobloxCount();
             var info = GameInfo.Get(s.UniverseId);
-            string name = info != null && info.Name != null ? info.Name : "Roblox";
+            string name = Cut(info != null && info.Name != null ? info.Name : "Roblox", 100);
             activity = new Dictionary<string, object> {
                 { "details", "Playing " + name },
-                { "state", RobloxCount() > 1 ? RobloxCount() + " Roblox windows" : "In a server" },
+                { "state", windows > 1 ? windows + " Roblox windows" : "In a server" },
                 { "timestamps", new Dictionary<string, object> { { "start", (long)(s.JoinedAt.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalSeconds } } } };
             if (info != null && info.Icon != null) activity["assets"] = new Dictionary<string, object> { { "large_image", info.Icon }, { "large_text", name } };
             if (S.DiscordJoin) activity["buttons"] = new object[] { new Dictionary<string, object> {
@@ -1172,6 +1340,8 @@ partial class MainForm
         discordSent = key;
         discord.Set(activity);
     }
+
+    static string Cut(string s, int max) { return s.Length > max ? s.Substring(0, max - 1) + "\u2026" : s; }
 
     // ---------- Mods page ----------
     void BuildMods()
@@ -1254,6 +1424,168 @@ partial class MainForm
         clickStats.Text = "Average speed   " + (stats.CpsSamples == 0 ? "-" : (stats.CpsSum / stats.CpsSamples).ToString("0.0") + " CPS") +
             "\nTop speed          " + (stats.TopCps == 0 ? "-" : stats.TopCps + " CPS") +
             "\nTotal clicks        " + stats.Clicks.ToString("N0");
+    }
+
+    // ---------- Graphics page ----------
+    FlowLayoutPanel gfxChips;
+    Label gfxCount;
+
+    void BuildGraphics()
+    {
+        var p = Page("\uE7F4", "Graphics", "Roblox's graphics flags: look better, or run faster. Applies the next time Roblox launches.");
+        gfxCount = Put(p, new Label { ForeColor = Ui.Dim, BackColor = Ui.Bg, Font = Ui.Small, TextAlign = ContentAlignment.MiddleRight }, 560, 30, 120, 22);
+        var on = Tog(S.GfxOn, v => { S.GfxOn = v; GraphicsChanged(); });
+        Put(p, on, 748 - on.Width, 30, on.Width, on.Height);
+
+        var cur = AddCard(p, "Current settings", 32, 104, 716, 96);
+        gfxChips = Put(cur, new FlowLayoutPanel { BackColor = Ui.Card, WrapContents = true }, 18, 42, 680, 44);
+
+        var gp = AddCard(p, "Graphics and performance", 32, 214, 716, 294);
+        int w = (716 - 36 - 24) / 3;
+        GfxChoice(gp, 18, 44, w, "MSAA (anti-aliasing)", "Lower = faster but jaggier edges.", GraphicsFlags.Msaa, S.Msaa, v => S.Msaa = v);
+        GfxChoice(gp, 18 + w + 12, 44, w, "Texture quality", "Forces one texture detail level. Lowest = best performance.", GraphicsFlags.Texture, S.TextureQuality + 1, v => S.TextureQuality = v - 1);
+        GfxChoice(gp, 18 + 2 * (w + 12), 44, w, "Rendering mode", "Graphics backend. Change only if you get glitches or crashes.", GraphicsFlags.Render, S.RenderMode, v => S.RenderMode = v);
+        GfxChoice(gp, 18, 166, w, "Lighting technology", "Voxel is cheapest (best FPS); Future is prettiest.", GraphicsFlags.Light, S.Lighting, v => S.Lighting = v);
+        var cell = Put(gp, new Card(null), 18 + w + 12, 166, w, 114);
+        Txt(cell, "Render resolution", 14, 10, w - 28, Ui.Bold, Ui.Text);
+        Txt(cell, "Blank = default. Lower = faster; 10 is very low.", 14, 32, w - 28, Ui.Small, Ui.Dim);
+        var kpx = Put(cell, new FieldBox(false), 14, 72, w - 28, 32);
+        kpx.Box.Text = S.RenderKPixels > 0 ? S.RenderKPixels.ToString() : "";
+        kpx.Box.TextChanged += delegate
+        {
+            int v;
+            string t = kpx.Box.Text.Trim();
+            bool ok = t.Length == 0 || (int.TryParse(t, out v) && v > 0 && v <= 100000);
+            kpx.BackColor = ok ? Ui.Field : Color.FromArgb(70, 30, 34);
+            if (ok) { S.RenderKPixels = t.Length == 0 ? 0 : int.Parse(t); GraphicsChanged(); }
+        };
+
+        var strip = AddCard(p, "Strip visuals (max performance)", 32, 520, 716, 208);
+        GfxToggle(strip, 18, 44, w, "Gray sky", "Replaces the skybox with flat gray.", S.GraySky, v => S.GraySky = v);
+        GfxToggle(strip, 18 + w + 12, 44, w, "No grass", "Removes grass tufts.", S.NoGrass, v => S.NoGrass = v);
+        GfxToggle(strip, 18 + 2 * (w + 12), 44, w, "Lowest FRM quality", "Lowest render quality.", S.LowFrm, v => S.LowFrm = v);
+        GfxToggle(strip, 18, 124, w, "No shadows", "Turns shadows off.", S.NoShadows, v => S.NoShadows = v);
+        GfxToggle(strip, 18 + w + 12, 124, w, "No post-processing", "No bloom or blur.", S.NoPostFx, v => S.NoPostFx = v);
+        GraphicsChanged();
+    }
+
+    void GfxChoice(Card c, int x, int y, int w, string title, string desc, string[] options, int value, Action<int> set)
+    {
+        var cell = Put(c, new Card(null), x, y, w, 114);
+        Txt(cell, title, 14, 10, w - 28, Ui.Bold, Ui.Text);
+        Txt(cell, desc, 14, 32, w - 28, Ui.Small, Ui.Dim);
+        var d = Put(cell, new Dropdown(options, value), 14, 72, w - 28, 32);
+        d.Changed += delegate { set(d.Index); GraphicsChanged(); };
+    }
+
+    void GfxToggle(Card c, int x, int y, int w, string title, string desc, bool value, Action<bool> set)
+    {
+        var cell = Put(c, new Card(null), x, y, w, 72);
+        var t = Tog(value, v => { set(v); GraphicsChanged(); });
+        int textW = w - 28 - t.Width - 10;
+        Txt(cell, title, 14, 10, textW, Ui.Bold, Ui.Text);
+        Txt(cell, desc, 14, 32, textW, Ui.Small, Ui.Dim);
+        Put(cell, t, w - 14 - t.Width, (72 - t.Height) / 2, t.Width, t.Height);
+    }
+
+    void GraphicsChanged()
+    {
+        if (gfxChips == null) return;
+        int n = S.GfxOn ? GraphicsFlags.Build(S).Count : 0;
+        gfxCount.Text = n + (n == 1 ? " flag" : " flags") + "   Enable";
+        gfxChips.SuspendLayout();
+        while (gfxChips.Controls.Count > 0) gfxChips.Controls[0].Dispose();
+        var sum = GraphicsFlags.Summary(S);
+        if (sum.Count == 0) gfxChips.Controls.Add(new Label { Text = "Everything is Roblox's default.", ForeColor = Ui.Dim, BackColor = Ui.Card, Font = Ui.Small, AutoSize = true, Margin = new Padding(0, 8, 0, 0) });
+        foreach (var x in sum)
+        {
+            var chip = new Pill(x[0] + "  " + x[1], S.GfxOn) { Radius = 14, Font = Ui.Small, Margin = new Padding(0, 0, 8, 6), Enabled = true };
+            chip.Size = new Size(TextRenderer.MeasureText(chip.Text, Ui.Small).Width + 26, 28);
+            gfxChips.Controls.Add(chip);
+        }
+        gfxChips.ResumeLayout();
+    }
+
+    // ---------- Avatar page: several hairs at once, using Roblox's own avatar editor (no login handed to Midnight) ----------
+    FieldBox hairBox;
+    TableView hairTable;
+    Label hairInfo;
+    readonly List<long> hairOk = new List<long>();
+
+    void BuildAvatar()
+    {
+        var p = Page("\uE77B", "Avatar", "Wear more than one hair. Midnight never needs your Roblox login for this.");
+        var c = AddCard(p, "Multiple hairs", 32, 104, 716, 430);
+        Txt(c, "Paste hair links or IDs from the Roblox catalog, one per line. You need to own each hair.", 18, 40, 680, Ui.Small, Ui.Dim);
+        hairBox = Put(c, new FieldBox(true), 18, 68, 300, 280);
+        hairBox.Box.Text = (S.HairIds ?? "").Replace(",", Environment.NewLine);
+        hairTable = Put(c, new TableView { Headers = new[] { "HAIR", "ID" }, Widths = new[] { 0.68f, 0.32f }, Empty = "Press Check hairs." }, 332, 68, 366, 280);
+        Button(c, "Check hairs", false, 18, 362, 150, 40, CheckHairs);
+        Button(c, "Copy IDs + open avatar editor", true, 180, 362, 270, 40, CopyHairs);
+        hairInfo = Txt(c, "", 462, 366, 236, Ui.Small, Ui.Dim);
+        hairInfo.Height = 40;
+
+        var how = AddCard(p, "Then, on roblox.com", 32, 548, 716, 180);
+        Txt(how, "1.  In the avatar editor, open Accessories, then Hair.\n" +
+            "2.  Press Advanced (below the items), paste into the Hair box and save.\n" +
+            "3.  Roblox decides how many it allows. Remove one if it refuses.\n\n" +
+            "Why not equip them for you? That needs your Roblox login cookie, and that cookie is exactly what account thieves steal. Midnight never asks for it.",
+            18, 42, 680, Ui.Small, Ui.Dim);
+    }
+
+    public static List<long> HairIdsFrom(string text)
+    {
+        var ids = new List<long>();
+        foreach (Match m in Regex.Matches(text ?? "", @"(?:catalog/|^|[\s,])(\d{3,15})(?=$|[\s,/?])", RegexOptions.Multiline))
+        {
+            long id;
+            if (long.TryParse(m.Groups[1].Value, out id) && !ids.Contains(id)) ids.Add(id);
+            if (ids.Count == 20) break;
+        }
+        return ids;
+    }
+
+    void CheckHairs()
+    {
+        var ids = HairIdsFrom(hairBox.Box.Text);
+        S.HairIds = string.Join(",", ids);
+        if (ids.Count == 0) { hairInfo.Text = "No IDs found. Paste catalog links or numbers."; return; }
+        hairTable.Empty = "Checking...";
+        hairTable.SetRows(new List<string[]>());
+        Background(() =>
+        {
+            var rows = new List<string[]>();
+            var ok = new List<long>();
+            foreach (var id in ids)
+            {
+                string name = "?", type = "couldn't check";
+                try
+                {
+                    var d = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(Installer.Http("https://economy.roblox.com/v2/assets/" + id + "/details", 8000));
+                    name = (d["Name"] as string) ?? "?";
+                    int t = Convert.ToInt32(d["AssetTypeId"]);
+                    type = t == 41 ? "hair" : "not hair, skipped";
+                    if (t == 41) ok.Add(id);
+                }
+                catch { }
+                rows.Add(new[] { type == "hair" ? name : name + "  (" + type + ")", id.ToString() });
+            }
+            Post(() =>
+            {
+                hairOk.Clear();
+                hairOk.AddRange(ok);
+                hairTable.SetRows(rows);
+                hairInfo.Text = ok.Count + " hair" + (ok.Count == 1 ? "" : "s") + " ready to copy.";
+            });
+        });
+    }
+
+    void CopyHairs()
+    {
+        if (hairOk.Count == 0) { CheckHairs(); hairInfo.Text = "Checking first; press Copy again when the list fills in."; return; }
+        Clipboard.SetText(string.Join(",", hairOk));
+        hairInfo.Text = "Copied " + hairOk.Count + " IDs. Paste them under Hair > Advanced.";
+        Process.Start("https://www.roblox.com/my/avatar");
     }
 
     // ---------- Appearance: menu + overlay colours ----------
