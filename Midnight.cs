@@ -1647,16 +1647,45 @@ partial class MainForm : Form
 
     static Icon MakeIcon(Color accent)
     {
-        using (var bmp = new Bitmap(32, 32))
-        {
-            using (var g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                Ui.Fill(g, accent, new RectangleF(1, 1, 30, 30), 9);
-                TextRenderer.DrawText(g, "M", new Font("Segoe UI", 14, FontStyle.Bold), new Rectangle(0, 0, 32, 32), Color.White,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            }
+        using (var bmp = IconImage(32, accent))
             return Icon.FromHandle(bmp.GetHicon()); // ponytail: the HICON is never freed; it's one icon for the app's lifetime
+    }
+
+    // The Midnight logo: accent rounded square with a white M. Used for the tray/window icon and Midnight.ico (the exe's icon).
+    public static Bitmap IconImage(int size, Color accent)
+    {
+        var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            float k = size / 32f;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.Clear(Color.Transparent);
+            Ui.Fill(g, accent, new RectangleF(1 * k, 1 * k, 30 * k, 30 * k), 9 * k);
+            using (var f = new Font("Segoe UI", 19 * k, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString("M", f, Brushes.White, new RectangleF(0, 1 * k, size, size), center);
+        }
+        return bmp;
+    }
+
+    // Writes Midnight.ico (16-256 px, PNG inside) for build.bat to embed as the exe's icon.
+    public static void SaveIco(string path)
+    {
+        var sizes = new[] { 16, 20, 24, 32, 40, 48, 64, 256 };
+        var images = sizes.Select(sz => { using (var b = IconImage(sz, Color.FromArgb(139, 92, 246))) using (var ms = new MemoryStream()) { b.Save(ms, ImageFormat.Png); return ms.ToArray(); } }).ToList();
+        using (var w = new BinaryWriter(File.Create(path)))
+        {
+            w.Write((short)0); w.Write((short)1); w.Write((short)sizes.Length);
+            int offset = 6 + 16 * sizes.Length;
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                w.Write((byte)(sizes[i] >= 256 ? 0 : sizes[i])); w.Write((byte)(sizes[i] >= 256 ? 0 : sizes[i]));
+                w.Write((byte)0); w.Write((byte)0); w.Write((short)1); w.Write((short)32);
+                w.Write(images[i].Length); w.Write(offset);
+                offset += images[i].Length;
+            }
+            foreach (var img in images) w.Write(img);
         }
     }
 
@@ -2538,6 +2567,7 @@ static class App
         if (args.Length > 0)
         {
             if (args[0] == "--selftest") return SelfTest();
+            if (args[0] == "--make-icon" && args.Length > 1) { MainForm.SaveIco(args[1]); return 0; }
             if (args[0] == "--shots" && args.Length > 1) { Shots(args[1], args.Length > 2 ? args[2] : null); return 0; }
             if (args[0] == "--install")
             {
